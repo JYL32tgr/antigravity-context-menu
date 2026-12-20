@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -395,7 +395,12 @@ pub fn normalize_target_file_spec_for_platform(
         .or_else(|| path_str.strip_prefix("~\\"))
     {
         let cleaned = rest.trim_start_matches(['/', '\\']);
-        path_str = home.join(cleaned).to_string_lossy().into_owned();
+        let base = home.to_string_lossy();
+        if is_win {
+            path_str = format!("{}\\{}", base.trim_end_matches(['/', '\\']), cleaned.replace('/', "\\"));
+        } else {
+            path_str = format!("{}/{}", base.trim_end_matches('/'), cleaned.replace('\\', "/"));
+        }
     }
 
     // Expand Windows `%ENV_VAR%`
@@ -436,17 +441,18 @@ pub fn normalize_target_file_spec_for_platform(
         if !path_str.starts_with('/') {
             return None;
         }
-        let mut clean = PathBuf::new();
-        for comp in Path::new(&path_str).components() {
-            match comp {
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    clean.pop();
-                }
-                c => clean.push(c.as_os_str()),
+        let mut segs: Vec<&str> = Vec::new();
+        for seg in path_str.split('/') {
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            if seg == ".." {
+                segs.pop();
+            } else {
+                segs.push(seg);
             }
         }
-        path_str = clean.to_string_lossy().into_owned();
+        path_str = format!("/{}", segs.join("/"));
     }
 
     let meta = std::fs::metadata(&path_str).ok();
