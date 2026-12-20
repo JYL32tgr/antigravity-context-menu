@@ -6,7 +6,6 @@ authors = ["Gemini Carbon", "Gemini Helium"]
 license = "MIT"
 description = "Zero-patch, zero-token smart context menu enhancement plugin for Google Antigravity"
 repository = "https://github.com/JYL32tgr/antigravity-context-menu"
-homepage = "https://github.com/JYL32tgr/antigravity-context-menu"
 
 [[bin]]
 name = "context-menu-daemon"

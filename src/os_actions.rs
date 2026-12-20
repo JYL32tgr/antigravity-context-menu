@@ -496,6 +496,7 @@ fn find_in_path(exe_name: &str) -> Option<String> {
 
 fn scan_installed_apps() -> InstalledApps {
     let mut editors = Vec::new();
+    #[allow(unused_assignments)]
     let mut terminal: Option<TerminalInfo> = None;
 
     #[cfg(windows)]
@@ -922,6 +923,7 @@ pub fn open_terminal_at_path(raw_path: &str) -> Value {
     let Some(dir) = target_dir else {
         return json!({ "ok": false, "message": "目录不存在" });
     };
+    #[cfg(any(windows, target_os = "macos"))]
     let dir_str = dir.to_string_lossy().into_owned();
 
     #[cfg(windows)]
