@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.artifact }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: context-menu-windows-x86_64
+            bin_name: context-menu-daemon.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact: context-menu-macos-aarch64
+            bin_name: context-menu-daemon
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact: context-menu-macos-x86_64
+            bin_name: context-menu-daemon
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: context-menu-linux-x86_64
+            bin_name: context-menu-daemon
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Compile release binary
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package plugin bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "${{ matrix.artifact }}"
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "bin"), (Join-Path $stage "assets") | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" (Join-Path $stage "bin/${{ matrix.bin_name }}")
+          Copy-Item "plugin/plugin.json" (Join-Path $stage "plugin.json")
+          Copy-Item "assets/logo.svg" (Join-Path $stage "assets/logo.svg")
+          Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
+          Copy-Item "README.md" (Join-Path $stage "README.md")
+          Copy-Item "README.en.md" (Join-Path $stage "README.en.md")
+          $mcp = @{
+            mcpServers = @{
+              "context-menu-daemon" = @{
+                command = "`${PLUGIN_ROOT}/bin/${{ matrix.bin_name }}"
+                args = @()
+              }
+            }
+          } | ConvertTo-Json -Depth 5
+          Set-Content -Path (Join-Path $stage "mcp_config.json") -Value $mcp -Encoding UTF8
+          Compress-Archive -Path "$stage/*" -DestinationPath "${{ matrix.artifact }}.zip" -Force
+      - name: Package plugin bundle (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          STAGE="${RUNNER_TEMP}/${{ matrix.artifact }}"
+          mkdir -p "${STAGE}/bin" "${STAGE}/assets"
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/bin/${{ matrix.bin_name }}"
+          chmod +x "${STAGE}/bin/${{ matrix.bin_name }}"
+          cp plugin/plugin.json "${STAGE}/plugin.json"
+          cp assets/logo.svg "${STAGE}/assets/logo.svg"
+          cp LICENSE "${STAGE}/LICENSE"
+          cp README.md "${STAGE}/README.md"
+          cp README.en.md "${STAGE}/README.en.md"
+          cat > "${STAGE}/mcp_config.json" <<'EOF'
+          {
+            "mcpServers": {
+              "context-menu-daemon": {
+                "command": "${PLUGIN_ROOT}/bin/context-menu-daemon",
+                "args": []
+              }
+            }
+          }
+          EOF
+          (cd "${STAGE}" && zip -r "${GITHUB_WORKSPACE}/${{ matrix.artifact }}.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.zip
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/*.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "${TAG}" dist/*.zip dist/SHA256SUMS.txt \
+              --title "Smart Context Menu ${TAG}" \
+              --generate-notes
+          fi

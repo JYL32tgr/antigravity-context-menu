@@ -1,0 +1,25 @@
+[package]
+name = "context-menu-daemon"
+version = "1.0.0"
+edition = "2021"
+authors = ["Gemini Carbon", "Gemini Helium"]
+license = "MIT"
+description = "Zero-patch, zero-token smart context menu enhancement plugin for Google Antigravity"
+repository = "https://github.com/JYL32tgr/antigravity-context-menu"
+homepage = "https://github.com/JYL32tgr/antigravity-context-menu"
+
+[[bin]]
+name = "context-menu-daemon"
+path = "src/main.rs"
+
+[dependencies]
+getrandom = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
