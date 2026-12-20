@@ -120,6 +120,17 @@ try {
   }
   Move-Item -LiteralPath $ExtractDir -Destination $TargetDir
 
+  $BinPath = Join-Path $TargetDir 'bin\context-menu-daemon.exe'
+  $McpConfig = @{
+    mcpServers = @{
+      daemon = @{
+        command = $BinPath
+        args    = @()
+      }
+    }
+  } | ConvertTo-Json -Depth 5
+  Set-Content -LiteralPath (Join-Path $TargetDir 'mcp_config.json') -Value $McpConfig -Encoding UTF8
+
   if (-not $SkipCdpSetup) {
     Write-Host '[4/4] 检查本地 CDP 调试端口配置（不修改 app.asar）...' -ForegroundColor Green
     Enable-DesktopShortcutCdpPort

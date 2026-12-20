@@ -53,9 +53,12 @@ jobs:
           Copy-Item "README.en.md" (Join-Path $stage "README.en.md")
           $mcp = @{
             mcpServers = @{
-              "context-menu-daemon" = @{
-                command = "`${PLUGIN_ROOT}/bin/${{ matrix.bin_name }}"
-                args = @()
+              daemon = @{
+                command = "cmd.exe"
+                args    = @("/d", "/c", "%AGY_CTX_BIN:/=\%")
+                env     = @{
+                  AGY_CTX_BIN = "`${PLUGIN_ROOT}/bin/${{ matrix.bin_name }}"
+                }
               }
             }
           } | ConvertTo-Json -Depth 5
@@ -77,9 +80,9 @@ jobs:
           cat > "${STAGE}/mcp_config.json" <<'EOF'
           {
             "mcpServers": {
-              "context-menu-daemon": {
-                "command": "${PLUGIN_ROOT}/bin/context-menu-daemon",
-                "args": []
+              "daemon": {
+                "command": "/bin/sh",
+                "args": ["-c", "exec \"$1\"", "_", "${PLUGIN_ROOT}/bin/context-menu-daemon"]
               }
             }
           }

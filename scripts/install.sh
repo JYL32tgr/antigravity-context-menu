@@ -74,6 +74,17 @@ chmod +x "${TMP_DIR}/extracted/bin/context-menu-daemon"
 rm -rf "${TARGET_DIR}"
 mv "${TMP_DIR}/extracted" "${TARGET_DIR}"
 
+cat > "${TARGET_DIR}/mcp_config.json" <<EOF
+{
+  "mcpServers": {
+    "daemon": {
+      "command": "${TARGET_DIR}/bin/context-menu-daemon",
+      "args": []
+    }
+  }
+}
+EOF
+
 echo "[4/4] Checking ~/.antigravity-ide/argv.json (no app.asar patching)..."
 ARGV_JSON="${HOME}/.antigravity-ide/argv.json"
 if [[ -f "${ARGV_JSON}" ]] && ! grep -q '"remote-debugging-port"' "${ARGV_JSON}"; then
