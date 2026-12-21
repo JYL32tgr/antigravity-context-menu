@@ -104,11 +104,13 @@ pub fn scrub_current_process_env() {
 }
 
 /// Encodes UTF-8 text as a null-terminated UTF-16 buffer for Win32 APIs.
+#[cfg(any(windows, test))]
 fn encode_utf16_nul(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// Decodes a bounded UTF-16 slice up to the first null terminator.
+#[cfg(any(windows, test))]
 fn decode_utf16_nul_bounded(units: &[u16]) -> String {
     let len = units.iter().position(|&c| c == 0).unwrap_or(units.len());
     String::from_utf16_lossy(&units[..len])
@@ -214,7 +216,7 @@ fn win32_read_clipboard() -> Option<String> {
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn GlobalLock(h_mem: isize) -> *const u16;
+        fn GlobalLock(h_mem: isize) -> *mut u16;
         fn GlobalUnlock(h_mem: isize) -> i32;
         fn GlobalSize(h_mem: isize) -> usize;
     }
@@ -229,7 +231,7 @@ fn win32_read_clipboard() -> Option<String> {
         if hdata != 0 {
             let size_bytes = GlobalSize(hdata);
             let max_units = size_bytes / std::mem::size_of::<u16>();
-            let ptr = GlobalLock(hdata);
+            let ptr = GlobalLock(hdata) as *const u16;
             if !ptr.is_null() && max_units > 0 {
                 let slice = std::slice::from_raw_parts(ptr, max_units);
                 out = Some(decode_utf16_nul_bounded(slice));
