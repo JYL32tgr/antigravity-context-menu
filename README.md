@@ -136,9 +136,21 @@ curl -fsSL https://raw.githubusercontent.com/JYL32tgr/antigravity-context-menu/m
 | | **复制路径** / **复制路径:行号** / **复制文件名** | 将规范化后的本地绝对路径（或文件名）写入剪贴板 |
 | **选中文本** | **复制** / **引用到输入框** / **网页搜索** | 一键按 `> 引用` 格式插入底部聊天输入框，或调用默认浏览器搜索 |
 | **网址链接 / 选中 URL** | **在浏览器中打开链接** / **复制链接地址** | 仅允许合法 `http://` / `https://` 协议 |
+| **图片（`<img>`）** | **复制图片** / **在浏览器中打开图片** / **复制图片链接** | 本地 `file://` 图片自动提供完整文件操作；网页/Data URL 图片支持一键复制像素 |
 | **代码块 / 行内代码**（未手动选字时） | **复制整段代码** / **复制代码片段** | 免去手动拖选整段代码 |
 | **输入框** | **剪切** / **复制** / **粘贴** / **全选** | 完整覆盖普通输入交互 |
+| **键盘导航** | `↑` / `↓` / `→` / `←` / `Enter` / `Esc` | 支持完整键盘上下选择、展开/收起子菜单与回车执行 |
 | **任意位置** | **`Shift` + 右键** | 立即放行 Antigravity 官方原生菜单 |
+
+> **可选自定义工具（绿色版 / 逆向工具等）**：如需把自定义路径的外部程序加入「打开方式 ▸」，可自行创建 `~/.gemini/config/context-menu-apps.json`（不创建则完全忽略，零开销）：
+>
+> ```json
+> {
+>   "editors": [
+>     { "id": "jadx", "label": "JADX GUI", "exe": "C:\\Tools\\jadx-gui.exe", "supportsLine": "none" }
+>   ]
+> }
+> ```
 
 > **自动避让区域**：`usage-monitor` 顶栏胶囊与悬浮面板、左侧历史会话列表（保留原生重命名/置顶/删除菜单）、弹出菜单以及 Antigravity IDE 的非对话编辑器区域。
 
@@ -170,8 +182,9 @@ flowchart LR
    Antigravity 本质是 Electron（Chromium），操作 DOM、读取 `window.getSelection()` 和拦截捕获阶段 `contextmenu` 事件只能由浏览器内核执行 JS。前端脚本采用纯原生 DOM API 构建，**零 `innerHTML`**（完全兼容 Trusted Types / CSP），并通过开放 ShadowRoot 实现样式隔离和深浅色主题自适应。
 4. **核心安全设计**
    - **严格回环隔离**：HTTP RPC 服务仅绑定 `127.0.0.1:0` 随机端口，强制校验回环 `Origin` / `Host`，并使用每次启动随机生成的 256-bit 令牌做常量时间校验；
-   - **环境变量净化**：启动外部编辑器/终端/浏览器前，强制剥离 `ELECTRON_RUN_AS_NODE`、`NODE_OPTIONS`、`ANTIGRAVITY_*`、`CODEIUM_*` 等内部变量，既防止令牌泄漏，也避免外部 Electron 应用异常；
-   - **零 Shell 字符串拼接**：Windows 下通过环境变量传参给隐藏窗口的 PowerShell `Start-Process`，或直接向 `explorer.exe` / 编辑器传递参数数组，杜绝路径含空格、引号或特殊字符引起的命令注入；
+   - **零空转阻塞监听 & 自适应巡检**：回环 HTTP 服务采用纯阻塞 `accept()`（静息态 0 次 CPU 唤醒，退出时通过回环自连瞬间唤醒）；窗口稳定挂载后 CDP 探活自动从 `2.5s` 退避至 `10s`，租约写入降频至 `9s` 以上；
+   - **原生 Win32 动作与环境变量净化**：启动初期单线程态先缓存宿主目录并剥离 `ELECTRON_RUN_AS_NODE`、`NODE_OPTIONS`、`ANTIGRAVITY_*`、`CODEIUM_*` 等敏感环境变量；Windows 下直接调用 `ShellExecuteW` 与 Win32 Unicode 剪贴板 API（零 `powershell.exe` 子进程开销，响应 `<1ms`）；
+   - **零 Shell 字符串拼接**：所有外部调用均直接传递参数数组，杜绝路径含空格、引号或特殊字符引起的命令注入；
    - **单实例租约协调**：在临时目录维护带 PID 存活检测的租约文件，避免多窗口同时启动时重复注入。
 
 ---

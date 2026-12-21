@@ -7,10 +7,10 @@
 
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -25,10 +25,53 @@ use crate::os_actions::{
 
 const INJECTED_MENU_JS: &str = include_str!("injected_menu.js");
 const MENU_BUNDLE_VERSION: &str = env!("CARGO_PKG_VERSION");
-const SYNC_INTERVAL_MS: u64 = 2800;
-const LEASE_TTL_MS: u64 = 10_000;
+const FAST_SYNC_INTERVAL_MS: u64 = 2500;
+const IDLE_SYNC_INTERVAL_MS: u64 = 10_000;
+const LEASE_TTL_MS: u64 = 28_000;
+const LEASE_RENEW_INTERVAL_MS: u64 = 9_000;
 const MAX_RPC_BODY_BYTES: usize = 256 * 1024;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+
+#[derive(Clone, Debug)]
+struct HostEnvCache {
+    gemini_dir: PathBuf,
+    devtools_port_file: Option<PathBuf>,
+    user_data_dir: Option<PathBuf>,
+}
+
+static HOST_ENV_CACHE: OnceLock<HostEnvCache> = OnceLock::new();
+
+fn build_host_env_cache() -> HostEnvCache {
+    let gemini_dir = std::env::var("ANTIGRAVITY_GEMINI_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".gemini"));
+    let devtools_port_file = std::env::var_os("ANTIGRAVITY_DEVTOOLS_PORT_FILE")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let user_data_dir = std::env::var_os("ANTIGRAVITY_USER_DATA_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    HostEnvCache {
+        gemini_dir,
+        devtools_port_file,
+        user_data_dir,
+    }
+}
+
+/// Captures Antigravity directory env hints before `os_actions::scrub_current_process_env` runs.
+pub fn init_host_env_cache() {
+    let _ = HOST_ENV_CACHE.get_or_init(build_host_env_cache);
+}
+
+fn host_env() -> &'static HostEnvCache {
+    HOST_ENV_CACHE.get_or_init(build_host_env_cache)
+}
+
+pub fn cached_gemini_base_dir() -> PathBuf {
+    host_env().gemini_dir.clone()
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -63,10 +106,8 @@ fn fnv1a_64_hex12(input: &str) -> String {
 }
 
 fn resolve_lease_file_path() -> PathBuf {
-    let gemini_base = std::env::var("ANTIGRAVITY_GEMINI_DIR")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| home_dir().join(".gemini").to_string_lossy().into_owned())
+    let gemini_base = cached_gemini_base_dir()
+        .to_string_lossy()
         .replace('/', "\\")
         .to_ascii_lowercase();
     let hash = fnv1a_64_hex12(&gemini_base);
@@ -122,19 +163,24 @@ fn read_lease(path: &Path) -> Option<Value> {
     serde_json::from_str(&raw).ok()
 }
 
-fn try_acquire_or_renew_lease(path: &Path, bridge_port: u16) -> bool {
+fn try_acquire_or_renew_lease(path: &Path, bridge_port: u16, last_write_ms: &mut u64) -> bool {
     let my_pid = std::process::id();
     let now = now_ms();
+    let mut is_already_owner = false;
     if let Some(cur) = read_lease(path) {
         let other_pid = cur.get("pid").and_then(Value::as_u64).unwrap_or(0) as u32;
         let updated = cur.get("updatedAtMs").and_then(Value::as_u64).unwrap_or(0);
-        if other_pid != 0
-            && other_pid != my_pid
+        if other_pid == my_pid {
+            is_already_owner = true;
+        } else if other_pid != 0
             && now.saturating_sub(updated) < LEASE_TTL_MS
             && is_pid_alive(other_pid)
         {
             return false;
         }
+    }
+    if is_already_owner && *last_write_ms != 0 && now.saturating_sub(*last_write_ms) < LEASE_RENEW_INTERVAL_MS {
+        return true;
     }
     let content = json!({
         "pid": my_pid,
@@ -142,7 +188,9 @@ fn try_acquire_or_renew_lease(path: &Path, bridge_port: u16) -> bool {
         "updatedAtMs": now
     })
     .to_string();
-    let _ = std::fs::write(path, content);
+    if std::fs::write(path, content).is_ok() {
+        *last_write_ms = now;
+    }
     true
 }
 
@@ -163,15 +211,12 @@ pub fn devtools_active_port_files() -> Vec<PathBuf> {
         }
     };
 
-    if let Some(explicit) = std::env::var_os("ANTIGRAVITY_DEVTOOLS_PORT_FILE") {
-        if !explicit.is_empty() {
-            push_unique(PathBuf::from(explicit));
-        }
+    let env_cache = host_env();
+    if let Some(ref explicit) = env_cache.devtools_port_file {
+        push_unique(explicit.clone());
     }
-    if let Some(user_data) = std::env::var_os("ANTIGRAVITY_USER_DATA_DIR") {
-        if !user_data.is_empty() {
-            push_unique(PathBuf::from(user_data).join("DevToolsActivePort"));
-        }
+    if let Some(ref user_data) = env_cache.user_data_dir {
+        push_unique(user_data.join("DevToolsActivePort"));
     }
 
     let home = home_dir();
@@ -654,11 +699,17 @@ fn collect_eligible_targets() -> Vec<Value> {
     out
 }
 
-fn sync_single_target(target: &Value, cfg: &Value) {
+#[derive(Default)]
+struct SyncOutcome {
+    freshly_mounted: bool,
+    had_pending_rpc: bool,
+}
+
+fn sync_single_target(target: &Value, cfg: &Value) -> SyncOutcome {
     let Some(ws_url) = target.get("webSocketDebuggerUrl").and_then(Value::as_str) else {
-        return;
+        return SyncOutcome::default();
     };
-    let ver_json = serde_json::to_string(MENU_BUNDLE_VERSION).unwrap_or_else(|_| "\"1.0.0\"".to_string());
+    let ver_json = serde_json::to_string(MENU_BUNDLE_VERSION).unwrap_or_else(|_| "\"1.0.2\"".to_string());
     let probe_expr = format!(
         "(() => {{ \
           const inst = window.__AGY_SMART_CTX_MENU__; \
@@ -687,7 +738,8 @@ fn sync_single_target(target: &Value, cfg: &Value) {
         .cloned()
         .unwrap_or_default();
 
-    if !pending.is_empty() {
+    let had_pending_rpc = !pending.is_empty();
+    if had_pending_rpc {
         let mut responses = Vec::with_capacity(pending.len());
         for item in pending {
             let id = item.get("id").cloned().unwrap_or(Value::Null);
@@ -702,6 +754,11 @@ fn sync_single_target(target: &Value, cfg: &Value) {
         );
         let _ = evaluate_cdp(ws_url, &deliver_expr, 1500);
     }
+
+    SyncOutcome {
+        freshly_mounted: !is_mounted,
+        had_pending_rpc,
+    }
 }
 
 pub struct DaemonHandle {
@@ -715,31 +772,34 @@ pub struct DaemonHandle {
 
 impl DaemonHandle {
     pub fn start() -> std::io::Result<Self> {
+        init_host_env_cache();
         let token = generate_hex_token();
         let lease_path = resolve_lease_file_path();
 
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let bridge_port = listener.local_addr()?.port();
-        listener.set_nonblocking(true)?;
 
+        // Pure blocking accept(): 0 CPU wakeups while idle, 0ms accept latency on right-click.
         let accept_stop = Arc::new(AtomicBool::new(false));
         let accept_stop_t = Arc::clone(&accept_stop);
         let token_t = token.clone();
         let http_thread = thread::Builder::new()
             .name("ctx-rpc-http".to_string())
             .spawn(move || {
-                while !accept_stop_t.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let _ = stream.set_nonblocking(false);
+                for incoming in listener.incoming() {
+                    if accept_stop_t.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    match incoming {
+                        Ok(stream) => {
                             let tok = token_t.clone();
                             thread::spawn(move || handle_rpc_connection(stream, bridge_port, &tok));
                         }
-                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(Duration::from_millis(60));
-                        }
                         Err(_) => {
-                            thread::sleep(Duration::from_millis(120));
+                            if accept_stop_t.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            thread::sleep(Duration::from_millis(80));
                         }
                     }
                 }
@@ -753,26 +813,50 @@ impl DaemonHandle {
             .name("ctx-cdp-sync".to_string())
             .spawn(move || {
                 let (lock, cvar) = &*stopping_t;
+                let mut last_lease_write_ms = 0u64;
+                let mut stable_ticks: u32 = 0;
+                let mut last_target_count: usize = 0;
+
                 loop {
-                    if try_acquire_or_renew_lease(&lease_t, bridge_port) {
+                    let mut fast_needed = true;
+                    if try_acquire_or_renew_lease(&lease_t, bridge_port, &mut last_lease_write_ms) {
                         let targets = collect_eligible_targets();
+                        let count_changed = targets.len() != last_target_count;
+                        last_target_count = targets.len();
                         if !targets.is_empty() {
                             let cfg = build_runtime_config(bridge_port, &token_sync);
+                            let mut any_fresh = false;
+                            let mut any_pending = false;
                             for target in &targets {
                                 if *lock.lock().unwrap_or_else(|e| e.into_inner()) {
                                     break;
                                 }
-                                sync_single_target(target, &cfg);
+                                let outcome = sync_single_target(target, &cfg);
+                                any_fresh |= outcome.freshly_mounted;
+                                any_pending |= outcome.had_pending_rpc;
                             }
+                            if !any_fresh && !any_pending && !count_changed {
+                                stable_ticks = stable_ticks.saturating_add(1);
+                                fast_needed = stable_ticks < 2;
+                            } else {
+                                stable_ticks = 0;
+                            }
+                        } else {
+                            stable_ticks = 0;
                         }
                     }
 
+                    let wait_ms = if fast_needed {
+                        FAST_SYNC_INTERVAL_MS
+                    } else {
+                        IDLE_SYNC_INTERVAL_MS
+                    };
                     let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if *guard {
                         break;
                     }
                     let (next_guard, _) = cvar
-                        .wait_timeout(guard, Duration::from_millis(SYNC_INTERVAL_MS))
+                        .wait_timeout(guard, Duration::from_millis(wait_ms))
                         .unwrap_or_else(|e| e.into_inner());
                     if *next_guard {
                         break;
@@ -791,7 +875,11 @@ impl DaemonHandle {
     }
 
     pub fn stop(mut self, dispose_windows: bool) {
-        self.accept_stop.store(true, Ordering::Relaxed);
+        self.accept_stop.store(true, Ordering::SeqCst);
+        // Unblock the sleeping `listener.accept()` call immediately via loopback self-connect.
+        let wake_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), self.bridge_port);
+        let _ = TcpStream::connect_timeout(&wake_addr, Duration::from_millis(150));
+
         {
             let (lock, cvar) = &*self.stopping;
             let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -819,7 +907,6 @@ impl DaemonHandle {
         }
 
         release_lease(&self.lease_path);
-        let _ = self.bridge_port;
     }
 }
 

@@ -91,9 +91,21 @@ Download the matching zip and `SHA256SUMS.txt` from [GitHub Releases](https://gi
    - **Files / Paths** (`file://`, React file chips, inline code paths, selected paths): Reveal in Explorer/Finder, Open with Default App, Open With ▸ (auto-detected editors with `:line` jump, Windows Open With dialog, Open Terminal Here), Copy Path, Copy Path:Line, Copy Filename.
    - **Selected Text**: Copy, Quote to Composer (`> `), Web Search.
    - **URLs**: Open in Browser, Copy Link Address.
+   - **Images (`<img>`)**: Local `file://` images receive full File actions; `http(s)://` and `data:image/` images offer Copy Image (PNG), plus Open Image / Copy Image URL for HTTP links.
    - **Code Blocks / Inline Code**: One-click copy without manual selection.
    - **Editable Inputs**: Cut, Copy, Paste, Select All.
+   - **Keyboard Navigation**: `ArrowUp` / `ArrowDown` / `ArrowRight` / `ArrowLeft` / `Enter` / `Esc`.
    - **`Shift` + Right-Click**: Bypass to native menu.
+
+> **Optional Custom Apps**: Add portable tools (e.g., reverse-engineering GUIs) to the **Open With ▸** submenu via `~/.gemini/config/context-menu-apps.json` (ignored with zero overhead if absent):
+>
+> ```json
+> {
+>   "editors": [
+>     { "id": "jadx", "label": "JADX GUI", "exe": "C:\\Tools\\jadx-gui.exe", "supportsLine": "none" }
+>   ]
+> }
+> ```
 
 ---
 
@@ -111,7 +123,7 @@ flowchart LR
 - **Minimal dependency footprint**: Only 3 pure-Rust crates (`getrandom`, `serde`, `serde_json`).
 - **No V8 memory leak**: Short-lived RFC 6455 WebSocket connections; never sends `Runtime.enable`.
 - **Trusted Types / CSP safe**: Zero `innerHTML`; isolated open ShadowRoot with dark/light theme detection.
-- **Security hardening**: Loopback-only RPC server (`127.0.0.1:0`), Origin/Host allowlisting, constant-time 256-bit token check, env-var scrubbing, and safe argument/env passing with zero shell string interpolation.
+- **Security & Efficiency**: Loopback-only blocking HTTP server (`127.0.0.1:0`, 0 idle wakeups), Origin/Host allowlisting, constant-time 256-bit token check, adaptive CDP backoff (`2.5s` → `10s`), startup env-var scrubbing, native Win32 `ShellExecuteW` + Unicode clipboard (no `powershell.exe` cold starts), and safe argument passing with zero shell string interpolation.
 
 ---
 

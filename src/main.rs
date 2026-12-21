@@ -12,6 +12,11 @@ fn should_skip_daemon() -> bool {
 }
 
 fn main() {
+    // Cache host directory hints and scrub sensitive inherited env vars while single-threaded,
+    // ensuring even in-process Win32 ShellExecuteW launches inherit a clean environment.
+    daemon::init_host_env_cache();
+    os_actions::scrub_current_process_env();
+
     let daemon = if should_skip_daemon() {
         None
     } else {

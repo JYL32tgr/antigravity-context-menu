@@ -497,6 +497,7 @@ function injectedMain(CFG) {
   function resolveFileFromDomAndReact(target, selectedText) {
     const attrNames = [
       'href',
+      'src',
       'data-filepath',
       'data-file-path',
       'data-full-path',
@@ -617,6 +618,68 @@ function injectedMain(CFG) {
       return trimmed;
     }
     return '';
+  }
+
+  function resolveImageInfo(target) {
+    const img = target?.closest?.('img');
+    if (!img) return null;
+    const rawSrc = String(img.currentSrc || img.getAttribute?.('src') || img.src || '').trim();
+    if (!rawSrc) return null;
+    const isHttp = /^https?:\/\//i.test(rawSrc);
+    const isData = /^data:image\//i.test(rawSrc);
+    if (!isHttp && !isData) return null;
+    return { el: img, src: rawSrc, isHttp };
+  }
+
+  async function copyImageToClipboard(imgInfo) {
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.write !== 'function' || typeof ClipboardItem !== 'function') {
+        showToast('当前环境不支持直接复制图片', true);
+        return;
+      }
+      let pngBlob = null;
+      const el = imgInfo.el;
+      if (el && el.complete && el.naturalWidth > 0 && typeof document.createElement === 'function') {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = el.naturalWidth;
+          canvas.height = el.naturalHeight;
+          const ctx2d = canvas.getContext('2d');
+          if (ctx2d) {
+            ctx2d.drawImage(el, 0, 0);
+            pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+          }
+        } catch {
+          // Cross-origin tainted canvas falls back to fetch
+        }
+      }
+      if (!pngBlob && typeof window.fetch === 'function') {
+        const res = await window.fetch(imgInfo.src);
+        if (res.ok) {
+          const blob = await res.blob();
+          if (blob.type === 'image/png') {
+            pngBlob = blob;
+          } else if (typeof createImageBitmap === 'function') {
+            const bmp = await createImageBitmap(blob);
+            const canvas = document.createElement('canvas');
+            canvas.width = bmp.width;
+            canvas.height = bmp.height;
+            const ctx2d = canvas.getContext('2d');
+            ctx2d?.drawImage(bmp, 0, 0);
+            pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+            bmp.close?.();
+          }
+        }
+      }
+      if (!pngBlob) {
+        showToast('无法读取图片像素（可能受跨域限制）', true);
+        return;
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+      showToast('✓ 已复制图片');
+    } catch {
+      showToast('复制图片失败', true);
+    }
   }
 
   function shouldPassThroughToHost(e) {
@@ -1144,6 +1207,27 @@ function injectedMain(CFG) {
       });
     }
 
+    if (ctx.image) {
+      pushSep();
+      items.push({
+        icon: 'copy',
+        label: '复制图片',
+        onClick: () => copyImageToClipboard(ctx.image),
+      });
+      if (ctx.image.isHttp) {
+        items.push({
+          icon: 'open',
+          label: '在浏览器中打开图片',
+          onClick: () => callDaemon('open_url', { url: ctx.image.src }),
+        });
+        items.push({
+          icon: 'copy',
+          label: '复制图片链接',
+          onClick: () => copyTextReliable(ctx.image.src, '✓ 已复制图片链接'),
+        });
+      }
+    }
+
     if (!ctx.selectedText) {
       if (ctx.codeBlockText) {
         pushSep();
@@ -1241,6 +1325,7 @@ function injectedMain(CFG) {
     const selectedText = readActiveSelectionText(editable);
     const file = resolveFileFromDomAndReact(target, selectedText);
     const externalUrl = resolveExternalUrl(target, selectedText);
+    const image = resolveImageInfo(target);
 
     const preEl = target?.closest?.('pre');
     const codeInPre = preEl ? preEl.querySelector('code') || preEl : null;
@@ -1259,6 +1344,7 @@ function injectedMain(CFG) {
       editable,
       selectedText,
       externalUrl,
+      image,
       codeBlockText,
       inlineCodeText,
       paragraphText,
@@ -1286,11 +1372,65 @@ function injectedMain(CFG) {
     closeMenu();
   }
 
+  function getFocusableMenuButtons(containerEl) {
+    if (!containerEl || typeof containerEl.querySelectorAll !== 'function') return [];
+    return Array.from(containerEl.querySelectorAll('.menu-item'));
+  }
+
   function onKeyDownCapture(e) {
-    if (e.key === 'Escape' && activeMenuEl) {
+    if (!activeMenuEl) return;
+
+    if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
       closeMenu();
+      return;
+    }
+
+    const activeBox = activeSubmenuEl || activeMenuEl;
+    const btns = getFocusableMenuButtons(activeBox);
+    if (btns.length === 0) return;
+    const focused = shadow.activeElement;
+    const curIdx = btns.indexOf(focused);
+
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      const nextIdx = curIdx < 0 ? (delta > 0 ? 0 : btns.length - 1) : (curIdx + delta + btns.length) % btns.length;
+      btns[nextIdx]?.focus?.();
+      return;
+    }
+
+    if (e.key === 'ArrowRight' && curIdx >= 0) {
+      const btn = btns[curIdx];
+      if (btn?.querySelector?.('.menu-chevron')) {
+        e.preventDefault();
+        e.stopPropagation();
+        btn.click();
+        const subBtns = getFocusableMenuButtons(activeSubmenuEl);
+        subBtns[0]?.focus?.();
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowLeft' && activeSubmenuEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      const trigger = activeMenuEl.querySelector('.menu-item[data-open="1"]');
+      activeSubmenuEl.remove();
+      activeSubmenuEl = null;
+      if (trigger) {
+        trigger.removeAttribute('data-open');
+        trigger.focus?.();
+      }
+      return;
+    }
+
+    if (e.key === 'Enter' && curIdx >= 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      btns[curIdx]?.click?.();
     }
   }
 

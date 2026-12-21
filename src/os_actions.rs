@@ -13,16 +13,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
 use serde::Serialize;
 use serde_json::{json, Value};
 
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct EditorInfo {
     pub id: String,
     pub label: String,
@@ -95,6 +89,218 @@ where
 
 pub fn build_clean_gui_env() -> Vec<(OsString, OsString)> {
     build_clean_gui_env_from(std::env::vars_os())
+}
+
+/// Scrubs inherited sensitive/Electron host env vars from the current process while
+/// single-threaded at startup, ensuring in-process Win32 `ShellExecuteW` children stay clean.
+pub fn scrub_current_process_env() {
+    let keys_to_remove: Vec<OsString> = std::env::vars_os()
+        .map(|(k, _)| k)
+        .filter(|k| should_scrub_env_key(&k.to_string_lossy()))
+        .collect();
+    for key in keys_to_remove {
+        std::env::remove_var(key);
+    }
+}
+
+/// Encodes UTF-8 text as a null-terminated UTF-16 buffer for Win32 APIs.
+fn encode_utf16_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Decodes a bounded UTF-16 slice up to the first null terminator.
+fn decode_utf16_nul_bounded(units: &[u16]) -> String {
+    let len = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..len])
+}
+
+#[cfg(windows)]
+fn shell_execute_open(target: &str, working_dir: Option<&str>) -> bool {
+    const SW_SHOWNORMAL: i32 = 1;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: isize,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op_w = encode_utf16_nul("open");
+    let file_w = encode_utf16_nul(target);
+    let dir_w = working_dir.map(encode_utf16_nul);
+    let dir_ptr = dir_w.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
+
+    let rc = unsafe { ShellExecuteW(0, op_w.as_ptr(), file_w.as_ptr(), std::ptr::null(), dir_ptr, SW_SHOWNORMAL) };
+    rc > 32
+}
+
+#[cfg(windows)]
+fn win32_open_clipboard_retry() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd_new_owner: isize) -> i32;
+    }
+    for attempt in 0..5 {
+        if unsafe { OpenClipboard(0) } != 0 {
+            return true;
+        }
+        if attempt < 4 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn win32_write_clipboard(text: &str) -> bool {
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    #[link(name = "user32")]
+    extern "system" {
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: isize) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> isize;
+        fn GlobalFree(h_mem: isize) -> isize;
+        fn GlobalLock(h_mem: isize) -> *mut u16;
+        fn GlobalUnlock(h_mem: isize) -> i32;
+    }
+
+    if !win32_open_clipboard_retry() {
+        return false;
+    }
+
+    let units = encode_utf16_nul(text);
+    let byte_len = units.len() * std::mem::size_of::<u16>();
+    let mut ok = false;
+    unsafe {
+        if EmptyClipboard() != 0 {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+            if hmem != 0 {
+                let ptr = GlobalLock(hmem);
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(units.as_ptr(), ptr, units.len());
+                    GlobalUnlock(hmem);
+                    if SetClipboardData(CF_UNICODETEXT, hmem) != 0 {
+                        // Ownership transferred to Windows on success; do not GlobalFree.
+                        ok = true;
+                    } else {
+                        GlobalFree(hmem);
+                    }
+                } else {
+                    GlobalFree(hmem);
+                }
+            }
+        }
+        CloseClipboard();
+    }
+    ok
+}
+
+#[cfg(windows)]
+fn win32_read_clipboard() -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    #[link(name = "user32")]
+    extern "system" {
+        fn CloseClipboard() -> i32;
+        fn GetClipboardData(u_format: u32) -> isize;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalLock(h_mem: isize) -> *const u16;
+        fn GlobalUnlock(h_mem: isize) -> i32;
+        fn GlobalSize(h_mem: isize) -> usize;
+    }
+
+    if !win32_open_clipboard_retry() {
+        return None;
+    }
+
+    let mut out = None;
+    unsafe {
+        let hdata = GetClipboardData(CF_UNICODETEXT);
+        if hdata != 0 {
+            let size_bytes = GlobalSize(hdata);
+            let max_units = size_bytes / std::mem::size_of::<u16>();
+            let ptr = GlobalLock(hdata);
+            if !ptr.is_null() && max_units > 0 {
+                let slice = std::slice::from_raw_parts(ptr, max_units);
+                out = Some(decode_utf16_nul_bounded(slice));
+                GlobalUnlock(hdata);
+            }
+        }
+        CloseClipboard();
+    }
+    out
+}
+
+/// Parses optional user-supplied custom tools from `~/.gemini/config/context-menu-apps.json`.
+/// Schema: `{ "editors": [ { "id": "jadx", "label": "JADX GUI", "exe": "...", "supportsLine": "none|goto|npp|colon" } ] }`
+fn parse_custom_editors_json(raw: &str) -> Vec<EditorInfo> {
+    const MAX_CUSTOM_EDITORS: usize = 16;
+    let Ok(val) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.get("editors").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for item in arr.iter().take(MAX_CUSTOM_EDITORS) {
+        let id = item
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let label = item
+            .get("label")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let exe = item
+            .get("exe")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if id.is_empty() || label.is_empty() || exe.is_empty() {
+            continue;
+        }
+        let raw_line_mode = item
+            .get("supportsLine")
+            .and_then(Value::as_str)
+            .unwrap_or("none")
+            .trim()
+            .to_ascii_lowercase();
+        let supports_line = match raw_line_mode.as_str() {
+            "goto" | "npp" | "colon" => raw_line_mode,
+            _ => "none".to_string(),
+        };
+        out.push(EditorInfo {
+            id: id.to_string(),
+            label: label.to_string(),
+            exe: exe.to_string(),
+            supports_line,
+        });
+    }
+    out
+}
+
+fn load_custom_editors(gemini_base: &Path) -> Vec<EditorInfo> {
+    let cfg_path = gemini_base.join("config").join("context-menu-apps.json");
+    let Ok(raw) = std::fs::read_to_string(cfg_path) else {
+        return Vec::new();
+    };
+    parse_custom_editors_json(&raw)
+        .into_iter()
+        .filter(|e| Path::new(&e.exe).exists())
+        .collect()
 }
 
 fn apply_clean_env(cmd: &mut Command, extra: &[(&str, &str)]) {
@@ -686,6 +892,13 @@ fn scan_installed_apps() -> InstalledApps {
         }
     }
 
+    let gemini_base = crate::daemon::cached_gemini_base_dir();
+    for custom in load_custom_editors(&gemini_base) {
+        if !editors.iter().any(|e| e.id == custom.id) {
+            editors.push(custom);
+        }
+    }
+
     InstalledApps { editors, terminal }
 }
 
@@ -710,7 +923,6 @@ fn spawn_detached<S: AsRef<OsStr>>(
     args: &[OsString],
     cwd: Option<&Path>,
     extra_env: &[(&str, &str)],
-    _hide_window: bool,
 ) -> bool {
     let mut cmd = Command::new(exe);
     cmd.args(args)
@@ -721,10 +933,6 @@ fn spawn_detached<S: AsRef<OsStr>>(
         cmd.current_dir(dir);
     }
     apply_clean_env(&mut cmd, extra_env);
-    #[cfg(windows)]
-    if _hide_window {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
     cmd.spawn().is_ok()
 }
 
@@ -738,11 +946,11 @@ pub fn reveal_in_file_manager(raw_path: &str) -> Value {
     {
         if spec.exists {
             let arg = OsString::from(format!("/select,{}", spec.path));
-            let ok = spawn_detached("explorer.exe", &[arg], None, &[], false);
+            let ok = spawn_detached("explorer.exe", &[arg], None, &[]);
             return json!({ "ok": ok, "message": if ok { "已在资源管理器中定位" } else { "启动资源管理器失败" } });
         }
         if let Some(fallback) = find_nearest_existing_dir(&spec.path) {
-            let ok = spawn_detached("explorer.exe", &[fallback.into_os_string()], None, &[], false);
+            let ok = spawn_detached("explorer.exe", &[fallback.into_os_string()], None, &[]);
             return json!({ "ok": ok, "message": "目标不存在，已打开最近的上级目录" });
         }
         json!({ "ok": false, "message": "文件及上级目录均不存在" })
@@ -756,12 +964,11 @@ pub fn reveal_in_file_manager(raw_path: &str) -> Value {
                 &[OsString::from("-R"), OsString::from(&spec.path)],
                 None,
                 &[],
-                false,
             );
             return json!({ "ok": ok, "message": if ok { "已在 Finder 中显示" } else { "打开 Finder 失败" } });
         }
         if let Some(fallback) = find_nearest_existing_dir(&spec.path) {
-            let ok = spawn_detached("open", &[fallback.into_os_string()], None, &[], false);
+            let ok = spawn_detached("open", &[fallback.into_os_string()], None, &[]);
             return json!({ "ok": ok, "message": "目标不存在，已打开上级目录" });
         }
         json!({ "ok": false, "message": "路径不存在" })
@@ -779,7 +986,7 @@ pub fn reveal_in_file_manager(raw_path: &str) -> Value {
             find_nearest_existing_dir(&spec.path)
         };
         if let Some(d) = dir {
-            let ok = spawn_detached("xdg-open", &[d.into_os_string()], None, &[], false);
+            let ok = spawn_detached("xdg-open", &[d.into_os_string()], None, &[]);
             return json!({ "ok": ok, "message": if ok { "已打开所在目录" } else { "打开目录失败" } });
         }
         json!({ "ok": false, "message": "路径不存在" })
@@ -797,37 +1004,26 @@ pub fn open_with_default_app(raw_path: &str) -> Value {
 
     #[cfg(windows)]
     {
-        if spec.is_dir {
-            let ok = spawn_detached("explorer.exe", &[OsString::from(&spec.path)], None, &[], false);
-            return json!({ "ok": ok, "message": "已打开文件夹" });
-        }
-        let args = [
-            OsString::from("-NoProfile"),
-            OsString::from("-NonInteractive"),
-            OsString::from("-WindowStyle"),
-            OsString::from("Hidden"),
-            OsString::from("-Command"),
-            OsString::from("Start-Process -FilePath $env:AGY_OPEN_TARGET"),
-        ];
-        let ok = spawn_detached(
-            "powershell.exe",
-            &args,
-            None,
-            &[("AGY_OPEN_TARGET", &spec.path)],
-            true,
-        );
-        json!({ "ok": ok, "message": if ok { "已调用默认程序打开" } else { "启动失败" } })
+        let ok = shell_execute_open(&spec.path, None);
+        let msg = if spec.is_dir {
+            if ok { "已打开文件夹" } else { "打开文件夹失败" }
+        } else if ok {
+            "已调用默认程序打开"
+        } else {
+            "启动失败"
+        };
+        json!({ "ok": ok, "message": msg })
     }
 
     #[cfg(target_os = "macos")]
     {
-        let ok = spawn_detached("open", &[OsString::from(&spec.path)], None, &[], false);
+        let ok = spawn_detached("open", &[OsString::from(&spec.path)], None, &[]);
         json!({ "ok": ok, "message": "已调用默认程序打开" })
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let ok = spawn_detached("xdg-open", &[OsString::from(&spec.path)], None, &[], false);
+        let ok = spawn_detached("xdg-open", &[OsString::from(&spec.path)], None, &[]);
         json!({ "ok": ok, "message": "已调用默认程序打开" })
     }
 }
@@ -844,7 +1040,7 @@ pub fn open_with_specific_app(raw_path: &str, app_id: &str, raw_line: u32) -> Va
     #[cfg(windows)]
     if app_id == "open_as_dialog" {
         if spec.is_dir {
-            let ok = spawn_detached("explorer.exe", &[OsString::from(&spec.path)], None, &[], false);
+            let ok = shell_execute_open(&spec.path, None);
             return json!({ "ok": ok, "message": "已打开文件夹" });
         }
         let ok = spawn_detached(
@@ -855,7 +1051,6 @@ pub fn open_with_specific_app(raw_path: &str, app_id: &str, raw_line: u32) -> Va
             ],
             None,
             &[],
-            false,
         );
         return json!({ "ok": ok, "message": "已调起系统「打开方式」" });
     }
@@ -876,7 +1071,6 @@ pub fn open_with_specific_app(raw_path: &str, app_id: &str, raw_line: u32) -> Va
             ],
             None,
             &[],
-            false,
         );
         return json!({ "ok": ok, "message": format!("已使用 {} 打开", editor.label) });
     }
@@ -905,7 +1099,7 @@ pub fn open_with_specific_app(raw_path: &str, app_id: &str, raw_line: u32) -> Va
     } else {
         Path::new(&spec.path).parent().map(Path::to_path_buf)
     };
-    let ok = spawn_detached(&editor.exe, &args, cwd.as_deref(), &[], false);
+    let ok = spawn_detached(&editor.exe, &args, cwd.as_deref(), &[]);
     json!({
         "ok": ok,
         "message": if ok { format!("已使用 {} 打开", editor.label) } else { format!("启动 {} 失败", editor.label) }
@@ -943,24 +1137,9 @@ pub fn open_terminal_at_path(raw_path: &str) -> Value {
                     &[OsString::from("-d"), OsString::from(&dir_str)],
                     Some(&dir),
                     &[],
-                    false,
                 )
             } else {
-                let args = [
-                    OsString::from("-NoProfile"),
-                    OsString::from("-NonInteractive"),
-                    OsString::from("-WindowStyle"),
-                    OsString::from("Hidden"),
-                    OsString::from("-Command"),
-                    OsString::from("Start-Process -FilePath $env:AGY_TERM_EXE -WorkingDirectory $env:AGY_TERM_DIR"),
-                ];
-                spawn_detached(
-                    "powershell.exe",
-                    &args,
-                    Some(&dir),
-                    &[("AGY_TERM_EXE", &t.exe), ("AGY_TERM_DIR", &dir_str)],
-                    true,
-                )
+                shell_execute_open(&t.exe, Some(&dir_str))
             }
         } else {
             false
@@ -983,7 +1162,6 @@ pub fn open_terminal_at_path(raw_path: &str) -> Value {
             ],
             None,
             &[],
-            false,
         );
         json!({ "ok": ok, "message": "已在所在目录打开终端" })
     }
@@ -991,7 +1169,7 @@ pub fn open_terminal_at_path(raw_path: &str) -> Value {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         if let Some(term) = discover_installed_apps().terminal {
-            let ok = spawn_detached(&term.exe, &[], Some(&dir), &[], false);
+            let ok = spawn_detached(&term.exe, &[], Some(&dir), &[]);
             return json!({ "ok": ok, "message": "已在所在目录打开终端" });
         }
         json!({ "ok": false, "message": "未检测到可用终端" })
@@ -1017,63 +1195,31 @@ pub fn open_external_url(raw_url: &str) -> Value {
 
     #[cfg(windows)]
     {
-        let args = [
-            OsString::from("-NoProfile"),
-            OsString::from("-NonInteractive"),
-            OsString::from("-WindowStyle"),
-            OsString::from("Hidden"),
-            OsString::from("-Command"),
-            OsString::from("Start-Process $env:AGY_OPEN_URL"),
-        ];
-        let ok = spawn_detached(
-            "powershell.exe",
-            &args,
-            None,
-            &[("AGY_OPEN_URL", trimmed)],
-            true,
-        );
+        let ok = shell_execute_open(trimmed, None);
         json!({ "ok": ok })
     }
 
     #[cfg(target_os = "macos")]
     {
-        let ok = spawn_detached("open", &[OsString::from(trimmed)], None, &[], false);
+        let ok = spawn_detached("open", &[OsString::from(trimmed)], None, &[]);
         json!({ "ok": ok })
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let ok = spawn_detached("xdg-open", &[OsString::from(trimmed)], None, &[], false);
+        let ok = spawn_detached("xdg-open", &[OsString::from(trimmed)], None, &[]);
         json!({ "ok": ok })
     }
 }
 
 /// 6. Native OS clipboard write fallback.
 pub fn write_clipboard_native(text: &str) -> Value {
+    #[cfg(not(windows))]
     use std::io::Write;
 
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $in = [Console]::In.ReadToEnd(); Set-Clipboard -Value $in",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-        let Ok(mut child) = cmd.spawn() else {
-            return json!({ "ok": false });
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let ok = child.wait().is_ok_and(|s| s.success());
+        let ok = win32_write_clipboard(text);
         json!({ "ok": ok })
     }
 
@@ -1124,27 +1270,10 @@ pub fn write_clipboard_native(text: &str) -> Value {
 pub fn read_clipboard_native() -> Value {
     #[cfg(windows)]
     {
-        let mut cmd = Command::new("powershell.exe");
-        cmd.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-        let Ok(out) = cmd.output() else {
-            return json!({ "ok": false, "text": "" });
-        };
-        if !out.status.success() {
-            return json!({ "ok": false, "text": "" });
+        match win32_read_clipboard() {
+            Some(text) => json!({ "ok": true, "text": text }),
+            None => json!({ "ok": false, "text": "" }),
         }
-        let raw = String::from_utf8_lossy(&out.stdout);
-        let cleaned = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).unwrap_or(&raw);
-        json!({ "ok": true, "text": cleaned })
     }
 
     #[cfg(target_os = "macos")]
@@ -1254,5 +1383,33 @@ mod tests {
         assert!(!is_valid_external_url("javascript:alert(1)"));
         assert!(!is_valid_external_url("file:///etc/passwd"));
         assert!(!is_valid_external_url("https://example.com/bad url"));
+    }
+
+    #[test]
+    fn encodes_and_decodes_utf16_nul_bounded() {
+        let sample = "你好 Antigravity 🚀";
+        let mut buf = encode_utf16_nul(sample);
+        assert_eq!(buf.last().copied(), Some(0));
+        // Append trailing garbage after NUL terminator to confirm bounded stop
+        buf.extend_from_slice(&[b'X' as u16, b'Y' as u16]);
+        assert_eq!(decode_utf16_nul_bounded(&buf), sample);
+    }
+
+    #[test]
+    fn parses_custom_editors_config_safely() {
+        let raw = r#"{
+            "editors": [
+                { "id": "jadx", "label": "JADX GUI", "exe": "C:\\Tools\\jadx-gui.exe", "supportsLine": "none" },
+                { "id": "ed", "label": "Custom Code", "exe": "/usr/bin/code", "supportsLine": "goto" },
+                { "id": "", "label": "Missing ID", "exe": "/bin/true" },
+                { "id": "badmode", "label": "Fallback Mode", "exe": "/bin/echo", "supportsLine": "weird" }
+            ]
+        }"#;
+        let parsed = parse_custom_editors_json(raw);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].id, "jadx");
+        assert_eq!(parsed[1].supports_line, "goto");
+        assert_eq!(parsed[2].supports_line, "none");
+        assert!(parse_custom_editors_json("not json").is_empty());
     }
 }
