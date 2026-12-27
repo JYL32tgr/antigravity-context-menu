@@ -1545,11 +1545,10 @@ impl Sha256 {
                 self.buf_len = 0;
             }
         }
-        let mut chunks = data.chunks_exact(64);
-        for chunk in &mut chunks {
+        let (chunks, rem) = data.as_chunks::<64>();
+        for chunk in chunks {
             self.compress(chunk);
         }
-        let rem = chunks.remainder();
         if !rem.is_empty() {
             self.buf[..rem.len()].copy_from_slice(rem);
             self.buf_len = rem.len();
@@ -1557,10 +1556,11 @@ impl Sha256 {
     }
 
     #[allow(clippy::many_single_char_names)]
-    fn compress(&mut self, block: &[u8]) {
+    fn compress(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
-        for (dst, chunk) in w.iter_mut().take(16).zip(block.chunks_exact(4)) {
-            *dst = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let (words, _) = block.as_chunks::<4>();
+        for (dst, &chunk) in w.iter_mut().take(16).zip(words) {
+            *dst = u32::from_be_bytes(chunk);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -1667,11 +1667,10 @@ impl Md5 {
                 self.buf_len = 0;
             }
         }
-        let mut chunks = data.chunks_exact(64);
-        for chunk in &mut chunks {
+        let (chunks, rem) = data.as_chunks::<64>();
+        for chunk in chunks {
             self.compress(chunk);
         }
-        let rem = chunks.remainder();
         if !rem.is_empty() {
             self.buf[..rem.len()].copy_from_slice(rem);
             self.buf_len = rem.len();
@@ -1679,10 +1678,11 @@ impl Md5 {
     }
 
     #[allow(clippy::many_single_char_names)]
-    fn compress(&mut self, block: &[u8]) {
+    fn compress(&mut self, block: &[u8; 64]) {
         let mut m = [0u32; 16];
-        for (dst, chunk) in m.iter_mut().zip(block.chunks_exact(4)) {
-            *dst = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let (words, _) = block.as_chunks::<4>();
+        for (dst, &chunk) in m.iter_mut().zip(words) {
+            *dst = u32::from_le_bytes(chunk);
         }
         let [mut a, mut b, mut c, mut d] = self.state;
         for (i, (&k, &s)) in MD5_K.iter().zip(MD5_S.iter()).enumerate() {
