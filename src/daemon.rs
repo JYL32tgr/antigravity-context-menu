@@ -18,9 +18,9 @@ use serde_json::{json, Map, Value};
 
 use crate::cdp_ws::{evaluate_cdp, fetch_local_json_list};
 use crate::os_actions::{
-    discover_installed_apps, home_dir, open_external_url, open_terminal_at_path,
+    discover_installed_apps, hash_target_file, home_dir, open_external_url, open_terminal_at_path,
     open_with_default_app, open_with_specific_app, read_clipboard_native, reveal_in_file_manager,
-    write_clipboard_native,
+    stat_target_file, write_clipboard_native,
 };
 
 const INJECTED_MENU_JS: &str = include_str!("injected_menu.js");
@@ -418,6 +418,8 @@ pub fn dispatch_rpc_action(action: &str, payload: &Value) -> Value {
         "open_with" => open_with_specific_app(get_str("path"), get_str("appId"), get_u32("line")),
         "open_terminal" => open_terminal_at_path(get_str("path")),
         "open_url" => open_external_url(get_str("url")),
+        "stat_file" => stat_target_file(get_str("path")),
+        "hash_file" => hash_target_file(get_str("path"), get_str("algo")),
         "write_clipboard" => write_clipboard_native(get_str("text")),
         "read_clipboard" => read_clipboard_native(),
         _ => json!({ "ok": false, "message": format!("未知操作: {action}") }),
@@ -709,7 +711,7 @@ fn sync_single_target(target: &Value, cfg: &Value) -> SyncOutcome {
     let Some(ws_url) = target.get("webSocketDebuggerUrl").and_then(Value::as_str) else {
         return SyncOutcome::default();
     };
-    let ver_json = serde_json::to_string(MENU_BUNDLE_VERSION).unwrap_or_else(|_| "\"1.0.2\"".to_string());
+    let ver_json = serde_json::to_string(MENU_BUNDLE_VERSION).unwrap_or_else(|_| "\"1.0.3\"".to_string());
     let probe_expr = format!(
         "(() => {{ \
           const inst = window.__AGY_SMART_CTX_MENU__; \

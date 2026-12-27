@@ -1,8 +1,8 @@
 {
   "name": "context-menu",
   "displayName": "Smart Context Menu",
-  "version": "1.0.2",
-  "description": "Zero-patch, 0-token Rust context menu enhancement for Antigravity: reveal files in Explorer/Finder, open with apps or terminal, copy paths, quote selections to composer, and one-click code copy.",
+  "version": "1.0.3",
+  "description": "Zero-patch, 0-token Rust context menu enhancement for Antigravity: reveal files in Explorer/Finder, open with apps or terminal, copy paths/hashes, traceback line jump, image copy, and composer quoting.",
   "author": "Gemini Carbon & Gemini Helium",
   "repository": "https://github.com/JYL32tgr/antigravity-context-menu",
   "homepage": "https://github.com/JYL32tgr/antigravity-context-menu",

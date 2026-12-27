@@ -42,6 +42,9 @@ function injectedMain(CFG) {
     selectAll: ['M4 4h4', 'M14 4h2', 'M20 4v4', 'M20 14v2', 'M20 20h-4', 'M10 20H8', 'M4 20v-4', 'M4 10V8', 'M9 9h6v6H9z'],
     chevron: ['m9 18 6-6-6-6'],
     fileBadge: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6'],
+    fileText: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M16 13H8', 'M16 17H8', 'M10 9H8'],
+    hash: ['M4 9h16', 'M4 15h16', 'M10 3 8 21', 'M16 3l-2 18'],
+    image: ['M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z', 'M8.5 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z', 'm21 15-5-5L5 21'],
   };
 
   function makeIcon(name, size = 15) {
@@ -300,12 +303,12 @@ function injectedMain(CFG) {
   }
 
   // --- Loopback HTTP + CDP Queue Dual-Mode RPC ---
-  async function callDaemon(action, payload = {}) {
+  async function callDaemon(action, payload = {}, timeoutMs = 3000) {
     const port = Number(liveCfg.port || 0);
     const token = String(liveCfg.token || '');
     if (port > 0 && token && typeof window.fetch === 'function') {
       const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-      const timer = ctrl ? setTimeout(() => ctrl.abort(), 3000) : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
       try {
         const res = await window.fetch('http://127.0.0.1:' + port + '/rpc', {
           method: 'POST',
@@ -328,10 +331,11 @@ function injectedMain(CFG) {
 
     return new Promise((resolve) => {
       const id = 'rpc_' + ++rpcSeq + '_' + Date.now();
+      const waitMs = Math.max(4500, timeoutMs + 1500);
       const timeout = setTimeout(() => {
         rpcWaiters.delete(id);
         resolve({ ok: false, message: '后台服务响应超时' });
-      }, 4500);
+      }, waitMs);
       rpcWaiters.set(id, { resolve, timeout });
       rpcQueue.push({ id, action, payload });
     });
@@ -339,10 +343,10 @@ function injectedMain(CFG) {
 
   // --- Path Parsing & Target Detection Helpers ---
   const WIN_PATH_CANDIDATE_RE =
-    /^(?:file:\/\/\/?[^\r\n"'<>]+|(?:vscode|cursor|antigravity):\/\/file\/[^\r\n"'<>]+|[a-zA-Z]:[\\/][^\r\n"'*?<>|]+|\\\\[^\\/\r\n]+\\[^\\/\r\n]+[^\r\n"'*?<>|]*|~[\\/][^\r\n"'*?<>|]+|%(?:USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|ProgramFiles|SystemRoot)%[\\/][^\r\n"'*?<>|]+)$/i;
+    /^(?:file:\/\/\/?[^\r\n"'<>]+|vscode-file:\/\/vscode-app\/[^\r\n"'<>]+|https:\/\/file\+\.vscode-resource\.vscode-cdn\.net\/[^\r\n"'<>]+|(?:vscode|cursor|antigravity):\/\/file\/[^\r\n"'<>]+|[a-zA-Z]:[\\/][^\r\n"'*?<>|]+|\\\\[^\\/\r\n]+\\[^\\/\r\n]+[^\r\n"'*?<>|]*|~[\\/][^\r\n"'*?<>|]+|%(?:USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|ProgramFiles|SystemRoot)%[\\/][^\r\n"'*?<>|]+)$/i;
 
   const POSIX_PATH_CANDIDATE_RE =
-    /^(?:file:\/\/\/?[^\r\n"'<>]+|(?:vscode|cursor|antigravity):\/\/file\/[^\r\n"'<>]+|\/(?:Users|home|opt|etc|var|tmp|mnt|media|root|srv|usr|workspace|projects?|repos?)(?:\/[^\r\n"'<>]*)?|~\/[^\r\n"'<>]+)$/i;
+    /^(?:file:\/\/\/?[^\r\n"'<>]+|vscode-file:\/\/vscode-app\/[^\r\n"'<>]+|https:\/\/file\+\.vscode-resource\.vscode-cdn\.net\/[^\r\n"'<>]+|(?:vscode|cursor|antigravity):\/\/file\/[^\r\n"'<>]+|\/(?:Users|home|opt|etc|var|tmp|mnt|media|root|srv|usr|workspace|projects?|repos?)(?:\/[^\r\n"'<>]*)?|~\/[^\r\n"'<>]+)$/i;
 
   function parseClientFileCandidate(rawVal) {
     if (typeof rawVal !== 'string') return null;
@@ -361,6 +365,7 @@ function injectedMain(CFG) {
     const isWin = liveCfg.platform === 'win32';
     if (!(isWin ? WIN_PATH_CANDIDATE_RE : POSIX_PATH_CANDIDATE_RE).test(s)) return null;
 
+    const looksLikeDir = /[\\/]$/.test(s);
     let line = 0;
     const hashMatch = s.match(/#L(\d+)(?:C\d+)?(?:-L?\d+)?$/i);
     if (hashMatch) {
@@ -383,6 +388,23 @@ function injectedMain(CFG) {
       } catch {
         displayPath = decodeURIComponent(s.replace(/^file:\/\/(?:localhost)?\/?/i, ''));
       }
+    } else if (
+      /^vscode-file:\/\/vscode-app\//i.test(s) ||
+      /^https:\/\/file\+\.vscode-resource\.vscode-cdn\.net\//i.test(s)
+    ) {
+      let rest = s
+        .replace(/^vscode-file:\/\/vscode-app\/+/i, '')
+        .replace(/^https:\/\/file\+\.vscode-resource\.vscode-cdn\.net\/+/i, '')
+        .split(/[?#]/)[0];
+      try {
+        rest = decodeURIComponent(rest);
+      } catch {}
+      rest = rest.replace(/^\/+/, '');
+      displayPath = /^[a-zA-Z]:/.test(rest)
+        ? isWin
+          ? rest.replace(/\//g, '\\')
+          : rest
+        : '/' + rest;
     } else if (/^(?:vscode|cursor|antigravity):\/\/file\//i.test(s)) {
       let rest = s.replace(/^(?:vscode|cursor|antigravity):\/\/file\/+/i, '');
       try {
@@ -435,6 +457,7 @@ function injectedMain(CFG) {
       path: displayPath,
       basename,
       line,
+      looksLikeDir,
     };
   }
 
@@ -494,7 +517,148 @@ function injectedMain(CFG) {
     return r.height <= 115;
   }
 
-  function resolveFileFromDomAndReact(target, selectedText) {
+  function extractFileFromTextLine(lineText, clickOffset = -1) {
+    if (typeof lineText !== 'string' || !lineText || lineText.length > 2000) return null;
+    const candidates = [];
+    const recordHit = (parsed, start, end) => {
+      if (!parsed) return;
+      if (
+        candidates.some(
+          (c) => c.parsed.path === parsed.path && (c.parsed.line || 0) >= (parsed.line || 0)
+        )
+      ) {
+        return;
+      }
+      candidates.push({ parsed, start, end });
+    };
+
+    // 1. Python Traceback: File "C:\path\to\script.py", line 42
+    const pyRe = /\bFile\s+(?:"([^"\r\n]+)"|'([^'\r\n]+)'),\s*line\s+(\d+)/gi;
+    let m;
+    while ((m = pyRe.exec(lineText)) !== null) {
+      const rawPath = m[1] || m[2] || '';
+      const parsed = parseClientFileCandidate(rawPath);
+      if (parsed) {
+        const ln = Number(m[3]) || 0;
+        if (ln > 0) {
+          parsed.line = ln;
+          parsed.raw = parsed.path + ':' + ln;
+        }
+        recordHit(parsed, m.index, m.index + m[0].length);
+      }
+    }
+
+    // 2. Quoted or backticked paths (preserves spaces inside paths), optional trailing `, line N`
+    const quotedRe = /(?:"([^"\r\n]{2,512})"|'([^'\r\n]{2,512})'|`([^`\r\n]{2,512})`)(?:,\s*line\s+(\d+))?/gi;
+    while ((m = quotedRe.exec(lineText)) !== null) {
+      const inner = m[1] || m[2] || m[3] || '';
+      const parsed = parseClientFileCandidate(inner);
+      if (parsed) {
+        const ln = Number(m[4]) || 0;
+        if (ln > 0 && !parsed.line) {
+          parsed.line = ln;
+          parsed.raw = parsed.path + ':' + ln;
+        }
+        recordHit(parsed, m.index, m.index + m[0].length);
+      }
+    }
+
+    // 3. Unquoted path / diagnostic tokens (e.g. `--> C:\src\main.rs:42:9` or `/home/u/a.py:12:`)
+    const tokenRe =
+      liveCfg.platform === 'win32'
+        ? /(?:file:\/\/\/?[^\s"'<>()]+|(?:vscode|cursor|antigravity):\/\/file\/[^\s"'<>()]+|[a-zA-Z]:[\\/][^\s"'*?<>|()[\]]+|\\\\[^\\/\s"'<>()]+\\[^\\/\s"'<>()][^\s"'*?<>|()[\]]*|~[\\/][^\s"'*?<>|()[\]]+|%(?:USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|ProgramFiles|SystemRoot)%[\\/][^\s"'*?<>|()[\]]+)/gi
+        : /(?:file:\/\/\/?[^\s"'<>()]+|(?:vscode|cursor|antigravity):\/\/file\/[^\s"'<>()]+|\/(?:Users|home|opt|etc|var|tmp|mnt|media|root|srv|usr|workspace|projects?|repos?)(?:\/[^\s"'<>()[\]]*)?|~\/[^\s"'<>()[\]]+)/gi;
+    while ((m = tokenRe.exec(lineText)) !== null) {
+      const cleaned = m[0].replace(/[,;。.!?)}\]]+$/, '').replace(/:$/, '');
+      const parsed = parseClientFileCandidate(cleaned);
+      if (parsed) {
+        recordHit(parsed, m.index, m.index + m[0].length);
+      }
+    }
+
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1 || clickOffset < 0) return candidates[0].parsed;
+
+    let best = candidates[0];
+    let bestDist = Infinity;
+    for (const c of candidates) {
+      const dist =
+        clickOffset >= c.start && clickOffset <= c.end
+          ? 0
+          : Math.min(Math.abs(clickOffset - c.start), Math.abs(clickOffset - c.end));
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = c;
+      }
+    }
+    return best.parsed;
+  }
+
+  function resolveFileAtPoint(target, clientX, clientY) {
+    if (typeof clientX !== 'number' || typeof clientY !== 'number' || !target) return null;
+    const container = target.closest?.('pre, p, li, td, th, blockquote, dd');
+    if (!container) return null;
+
+    // Fast path for syntax highlighters that wrap each line in its own block element
+    let cur = target;
+    for (let d = 0; d < 4 && cur && cur !== container && cur !== document.body; d += 1) {
+      if (typeof cur.getBoundingClientRect === 'function') {
+        const r = cur.getBoundingClientRect();
+        if (r.height > 0 && r.height <= 38) {
+          const disp =
+            typeof window.getComputedStyle === 'function'
+              ? window.getComputedStyle(cur).display
+              : 'inline';
+          if (disp && disp !== 'inline') {
+            const hit = extractFileFromTextLine(String(cur.textContent || ''), -1);
+            if (hit) return hit;
+          }
+        }
+      }
+      cur = cur.parentElement;
+    }
+
+    let caretNode = null;
+    let caretOffset = 0;
+    if (typeof document.caretRangeFromPoint === 'function') {
+      try {
+        const cr = document.caretRangeFromPoint(clientX, clientY);
+        if (cr) {
+          caretNode = cr.startContainer;
+          caretOffset = cr.startOffset;
+        }
+      } catch {}
+    } else if (typeof document.caretPositionFromPoint === 'function') {
+      try {
+        const cp = document.caretPositionFromPoint(clientX, clientY);
+        if (cp) {
+          caretNode = cp.offsetNode;
+          caretOffset = cp.offset;
+        }
+      } catch {}
+    }
+
+    if (caretNode && container.contains(caretNode) && typeof document.createRange === 'function') {
+      const fullText = String(container.textContent || '');
+      if (fullText && fullText.length <= 120000) {
+        try {
+          const prefixRange = document.createRange();
+          prefixRange.setStart(container, 0);
+          prefixRange.setEnd(caretNode, caretOffset);
+          const prefixLen = prefixRange.toString().length;
+          const lineStart = fullText.lastIndexOf('\n', Math.max(0, prefixLen - 1)) + 1;
+          const nextNl = fullText.indexOf('\n', prefixLen);
+          const lineEnd = nextNl < 0 ? fullText.length : nextNl;
+          const lineText = fullText.slice(lineStart, lineEnd);
+          return extractFileFromTextLine(lineText, prefixLen - lineStart);
+        } catch {}
+      }
+    }
+
+    return null;
+  }
+
+  function resolveFileFromDomAndReact(target, selectedText, clientX, clientY) {
     const attrNames = [
       'href',
       'src',
@@ -558,9 +722,12 @@ function injectedMain(CFG) {
     }
 
     if (selectedText) {
-      const selHit = parseClientFileCandidate(selectedText);
+      const selHit = parseClientFileCandidate(selectedText) || extractFileFromTextLine(selectedText, -1);
       if (selHit) return selHit;
     }
+
+    const pointHit = resolveFileAtPoint(target, clientX, clientY);
+    if (pointHit) return pointHit;
 
     return null;
   }
@@ -625,10 +792,21 @@ function injectedMain(CFG) {
     if (!img) return null;
     const rawSrc = String(img.currentSrc || img.getAttribute?.('src') || img.src || '').trim();
     if (!rawSrc) return null;
-    const isHttp = /^https?:\/\//i.test(rawSrc);
-    const isData = /^data:image\//i.test(rawSrc);
-    if (!isHttp && !isData) return null;
-    return { el: img, src: rawSrc, isHttp };
+    if (typeof img.getBoundingClientRect === 'function') {
+      const r = img.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && r.width <= 18 && r.height <= 18) {
+        return null;
+      }
+    }
+    const isValidScheme =
+      /^(?:https?:|data:image\/|blob:|file:|vscode-file:|vscode-webview-resource:)/i.test(rawSrc);
+    if (!isValidScheme) return null;
+    const isExternalHttp =
+      /^https?:\/\//i.test(rawSrc) &&
+      !/^https?:\/\/(?:file\+\.vscode-resource\.vscode-cdn\.net|127\.0\.0\.1|localhost|\[::1\])/i.test(
+        rawSrc
+      );
+    return { el: img, src: rawSrc, isExternalHttp };
   }
 
   async function copyImageToClipboard(imgInfo) {
@@ -759,7 +937,7 @@ function injectedMain(CFG) {
     return res?.ok ? String(res.text || '') : '';
   }
 
-  function insertTextIntoEditable(el, text, appendAtEnd = false) {
+  function insertTextIntoEditable(el, text, appendAtEnd = false, inlineSpace = false) {
     if (!el || !text) return false;
     el.focus();
 
@@ -771,7 +949,15 @@ function injectedMain(CFG) {
           el.selectionEnd = curVal.length;
         } catch {}
       }
-      const prefix = appendAtEnd && curVal && !curVal.endsWith('\n') ? '\n' : '';
+      const prefix = appendAtEnd && curVal
+        ? inlineSpace
+          ? /\s$/.test(curVal)
+            ? ''
+            : ' '
+          : curVal.endsWith('\n')
+            ? ''
+            : '\n'
+        : '';
       const payload = prefix + text;
       const before = el.value;
       let inserted = false;
@@ -809,8 +995,16 @@ function injectedMain(CFG) {
         sel.removeAllRanges();
         sel.addRange(range);
       }
-      const existing = String(el.textContent || '').trim();
-      const payload = appendAtEnd && existing ? '\n' + text : text;
+      const rawExisting = String(el.textContent || '');
+      const existing = rawExisting.trim();
+      const prefix = appendAtEnd && existing
+        ? inlineSpace
+          ? /\s$/.test(rawExisting)
+            ? ''
+            : ' '
+          : '\n'
+        : '';
+      const payload = prefix + text;
       const ok = document.execCommand('insertText', false, payload);
       if (!ok) {
         el.dispatchEvent(
@@ -866,11 +1060,70 @@ function injectedMain(CFG) {
     showToast(ok ? '✓ 已引用到输入框' : '引用插入失败', !ok);
   }
 
+  function insertPathToComposer(fileInfo) {
+    if (!fileInfo?.path) return;
+    const ref = fileInfo.line > 0 ? fileInfo.path + ':' + fileInfo.line : fileInfo.path;
+    const snippet = '`' + ref + '` ';
+    const composer = findHostComposerEditor();
+    if (!composer) {
+      void copyTextReliable(ref, '未找到输入框，已复制路径');
+      return;
+    }
+    const ok = insertTextIntoEditable(composer, snippet, true, true);
+    showToast(ok ? '✓ 已插入路径到输入框' : '路径插入失败', !ok);
+  }
+
+  function quoteCodeBlockToComposer(codeText) {
+    const clean = String(codeText || '').replace(/\n+$/, '');
+    if (!clean) return;
+    const fence = clean.includes('```') ? '````' : '```';
+    const snippet = fence + '\n' + clean + '\n' + fence + '\n\n';
+    const composer = findHostComposerEditor();
+    if (!composer) {
+      void copyTextReliable(snippet, '未找到输入框，已复制代码块');
+      return;
+    }
+    const ok = insertTextIntoEditable(composer, snippet, true);
+    showToast(ok ? '✓ 已引用代码到输入框' : '引用插入失败', !ok);
+  }
+
+  async function computeAndCopyFileHash(rawPath, algo, algoLabel) {
+    let progressTimer = setTimeout(() => {
+      progressTimer = null;
+      showToast('正在计算 ' + algoLabel + '…');
+    }, 180);
+    try {
+      const res = await callDaemon('hash_file', { path: rawPath, algo }, 15000);
+      if (progressTimer) {
+        clearTimeout(progressTimer);
+        progressTimer = null;
+      }
+      if (!res?.ok || !res.hash) {
+        showToast(res?.message || '计算 ' + algoLabel + ' 失败', true);
+        return;
+      }
+      const digest = String(res.hash);
+      await copyTextReliable(digest, '✓ 已复制 ' + algoLabel + ' (' + digest.slice(0, 12) + '…)');
+    } catch {
+      if (progressTimer) clearTimeout(progressTimer);
+      showToast('计算 ' + algoLabel + ' 失败', true);
+    }
+  }
+
   // --- Active Menu State & Rendering ---
   let activeMenuEl = null;
   let activeSubmenuEl = null;
+  let submenuCloseTimer = null;
+
+  function cancelSubmenuCloseTimer() {
+    if (submenuCloseTimer) {
+      clearTimeout(submenuCloseTimer);
+      submenuCloseTimer = null;
+    }
+  }
 
   function closeMenu() {
+    cancelSubmenuCloseTimer();
     if (activeSubmenuEl) {
       activeSubmenuEl.remove();
       activeSubmenuEl = null;
@@ -893,7 +1146,8 @@ function injectedMain(CFG) {
     boxEl.style.top = Math.round(top) + 'px';
   }
 
-  function openSubmenu(anchorBtn, subItems) {
+  function openSubmenu(anchorBtn, subItems, onSubmenuOpen = null) {
+    cancelSubmenuCloseTimer();
     if (activeSubmenuEl) {
       activeSubmenuEl.remove();
       activeSubmenuEl = null;
@@ -906,6 +1160,7 @@ function injectedMain(CFG) {
     anchorBtn.setAttribute('data-open', '1');
     const subBox = document.createElement('div');
     subBox.className = 'submenu-box';
+    subBox.addEventListener('mouseenter', cancelSubmenuCloseTimer);
     subBox.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -922,6 +1177,8 @@ function injectedMain(CFG) {
       subBox.appendChild(btn);
     }
 
+    subBox.style.left = '0px';
+    subBox.style.top = '0px';
     rootWrap.appendChild(subBox);
     activeSubmenuEl = subBox;
 
@@ -936,6 +1193,12 @@ function injectedMain(CFG) {
     const top = Math.max(6, Math.min(ar.top - 4, vh - sr.height - 8));
     subBox.style.left = Math.round(left) + 'px';
     subBox.style.top = Math.round(top) + 'px';
+
+    if (typeof onSubmenuOpen === 'function') {
+      try {
+        onSubmenuOpen(subBox);
+      } catch {}
+    }
   }
 
   function createMenuButton(item, isTopLevel = true) {
@@ -968,15 +1231,28 @@ function injectedMain(CFG) {
       chev.appendChild(makeIcon('chevron', 14));
       btn.appendChild(chev);
 
-      btn.addEventListener('mouseenter', () => openSubmenu(btn, item.submenu));
+      btn.addEventListener('mouseenter', () => {
+        cancelSubmenuCloseTimer();
+        openSubmenu(btn, item.submenu, item.onSubmenuOpen);
+      });
       btn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        openSubmenu(btn, item.submenu);
+        cancelSubmenuCloseTimer();
+        openSubmenu(btn, item.submenu, item.onSubmenuOpen);
       });
     } else {
       if (isTopLevel) {
-        btn.addEventListener('mouseenter', () => openSubmenu(btn, null));
+        btn.addEventListener('mouseenter', () => {
+          cancelSubmenuCloseTimer();
+          if (!activeSubmenuEl) return;
+          submenuCloseTimer = setTimeout(() => {
+            submenuCloseTimer = null;
+            if (activeMenuEl && !activeSubmenuEl?.matches?.(':hover')) {
+              openSubmenu(btn, null);
+            }
+          }, 135);
+        });
       }
       btn.addEventListener('click', (ev) => {
         ev.preventDefault();
@@ -1035,6 +1311,9 @@ function injectedMain(CFG) {
 
       const openWithSub = [];
       for (const ed of liveCfg.editors || []) {
+        if (f.looksLikeDir && (ed.id === 'notepad' || ed.id === 'hxd' || ed.id === 'textedit')) {
+          continue;
+        }
         openWithSub.push({
           icon: 'app',
           label: ed.label,
@@ -1049,7 +1328,7 @@ function injectedMain(CFG) {
           },
         });
       }
-      if (liveCfg.platform === 'win32') {
+      if (liveCfg.platform === 'win32' && !f.looksLikeDir) {
         openWithSub.push({
           icon: 'open',
           label: '选择其他程序…',
@@ -1062,11 +1341,17 @@ function injectedMain(CFG) {
           },
         });
       }
+
+      if (openWithSub.length > 0) {
+        items.push({
+          icon: 'app',
+          label: '打开方式',
+          submenu: openWithSub,
+        });
+      }
+
       if (liveCfg.terminalLabel) {
-        if (openWithSub.length > 0) {
-          openWithSub.push({ type: 'sep' });
-        }
-        openWithSub.push({
+        items.push({
           icon: 'terminal',
           label: '在此处打开终端',
           hint: liveCfg.terminalLabel,
@@ -1077,13 +1362,7 @@ function injectedMain(CFG) {
         });
       }
 
-      if (openWithSub.length > 0) {
-        items.push({
-          icon: 'app',
-          label: '打开方式',
-          submenu: openWithSub,
-        });
-      }
+      pushSep();
 
       items.push({
         icon: 'copy',
@@ -1101,10 +1380,69 @@ function injectedMain(CFG) {
       }
 
       items.push({
-        icon: 'copy',
-        label: '复制文件名',
-        onClick: () => copyTextReliable(f.basename, '✓ 已复制文件名'),
+        icon: 'quote',
+        label: '插入路径到输入框',
+        onClick: () => insertPathToComposer(f),
       });
+
+      items.push({
+        icon: 'fileText',
+        label: f.looksLikeDir ? '复制目录名' : '复制文件名',
+        onClick: () => copyTextReliable(f.basename, '✓ 已复制名称'),
+      });
+
+      if (!f.looksLikeDir) {
+        let latestInfoSummary = f.basename;
+        const infoSub = [
+          {
+            icon: 'fileText',
+            label: '大小: 读取中…',
+            onClick: () => copyTextReliable(latestInfoSummary, '✓ 已复制文件信息'),
+          },
+          { type: 'sep' },
+          {
+            icon: 'hash',
+            label: '复制 SHA-256',
+            onClick: () => computeAndCopyFileHash(f.raw || f.path, 'sha256', 'SHA-256'),
+          },
+          {
+            icon: 'hash',
+            label: '复制 MD5',
+            onClick: () => computeAndCopyFileHash(f.raw || f.path, 'md5', 'MD5'),
+          },
+        ];
+
+        items.push({
+          icon: 'hash',
+          label: '文件信息与哈希',
+          submenu: infoSub,
+          onSubmenuOpen: async (subBox) => {
+            const firstBtn = subBox.querySelector('.menu-item');
+            const lbl = firstBtn?.querySelector?.('.menu-label');
+            if (!lbl) return;
+            const res = await callDaemon('stat_file', { path: f.raw || f.path });
+            if (!subBox.isConnected) return;
+            if (!res?.ok || !res.exists) {
+              lbl.textContent = '状态: 本地未找到该文件';
+              latestInfoSummary = f.path + ' (未找到)';
+            } else if (res.isDir) {
+              lbl.textContent = '类型: 本地文件夹';
+              latestInfoSummary = f.path + ' (文件夹)';
+            } else {
+              const bytesText = Number(res.sizeBytes || 0).toLocaleString() + ' B';
+              lbl.textContent = '大小: ' + res.sizeHuman;
+              let hintEl = firstBtn.querySelector('.menu-hint');
+              if (!hintEl) {
+                hintEl = document.createElement('span');
+                hintEl.className = 'menu-hint';
+                firstBtn.appendChild(hintEl);
+              }
+              hintEl.textContent = bytesText;
+              latestInfoSummary = f.basename + ' — ' + res.sizeHuman + ' (' + bytesText + ')';
+            }
+          },
+        });
+      }
     }
 
     if (ctx.editable) {
@@ -1210,11 +1548,11 @@ function injectedMain(CFG) {
     if (ctx.image) {
       pushSep();
       items.push({
-        icon: 'copy',
+        icon: 'image',
         label: '复制图片',
         onClick: () => copyImageToClipboard(ctx.image),
       });
-      if (ctx.image.isHttp) {
+      if (ctx.image.isExternalHttp) {
         items.push({
           icon: 'open',
           label: '在浏览器中打开图片',
@@ -1235,6 +1573,11 @@ function injectedMain(CFG) {
           icon: 'code',
           label: '复制整段代码',
           onClick: () => copyTextReliable(ctx.codeBlockText, '✓ 已复制整段代码'),
+        });
+        items.push({
+          icon: 'quote',
+          label: '引用代码到输入框',
+          onClick: () => quoteCodeBlockToComposer(ctx.codeBlockText),
         });
       } else if (ctx.inlineCodeText && !ctx.file) {
         pushSep();
@@ -1323,7 +1666,7 @@ function injectedMain(CFG) {
     const target = e.target instanceof Element ? e.target : null;
     const editable = resolveEditableTarget(target);
     const selectedText = readActiveSelectionText(editable);
-    const file = resolveFileFromDomAndReact(target, selectedText);
+    const file = resolveFileFromDomAndReact(target, selectedText, e.clientX, e.clientY);
     const externalUrl = resolveExternalUrl(target, selectedText);
     const image = resolveImageInfo(target);
 

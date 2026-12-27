@@ -88,13 +88,13 @@ Download the matching zip and `SHA256SUMS.txt` from [GitHub Releases](https://gi
 
 1. Open Antigravity → **Customizations → Installed**, enable **Smart Context Menu** (restart once after first install).
 2. Right-click items inside chat:
-   - **Files / Paths** (`file://`, React file chips, inline code paths, selected paths): Reveal in Explorer/Finder, Open with Default App, Open With ▸ (auto-detected editors with `:line` jump, Windows Open With dialog, Open Terminal Here), Copy Path, Copy Path:Line, Copy Filename.
+   - **Files / Paths** (`file://`, `vscode-file://`, React file chips, paths & Python `File "...", line N` tracebacks inside code blocks without manual selection, inline code paths, selected paths): Reveal in Explorer/Finder, Open with Default App, **Open With ▸** (auto-discovered via Windows `App Paths` registry, Scoop, `PATH`, and standard locations: VS Code, Cursor, PyCharm, IntelliJ IDEA, Notepad++, Sublime Text, WinMerge, HxD, 7-Zip, Notepad, etc., with `:line` jump + Windows Open With dialog), top-level **Open Terminal Here**, Copy Path, Copy Path:Line, **Insert Path to Composer**, Copy Filename, and **File Info & Hash ▸** (live file size + pure-Rust zero-dependency streaming **`SHA-256`** / **`MD5`** checksum copy with a 512 MB cap).
    - **Selected Text**: Copy, Quote to Composer (`> `), Web Search.
    - **URLs**: Open in Browser, Copy Link Address.
-   - **Images (`<img>`)**: Local `file://` images receive full File actions; `http(s)://` and `data:image/` images offer Copy Image (PNG), plus Open Image / Copy Image URL for HTTP links.
-   - **Code Blocks / Inline Code**: One-click copy without manual selection.
+   - **Images (`<img>`)**: Local chat images (`file://` / `vscode-file://`) provide both full File actions and one-click **Copy Image** (PNG pixels); external `http(s)://` images also offer Open Image / Copy Image URL.
+   - **Code Blocks / Inline Code**: Copy Entire Code Block, **Quote Code to Composer** (fenced), or Copy Inline Snippet without manual selection.
    - **Editable Inputs**: Cut, Copy, Paste, Select All.
-   - **Keyboard Navigation**: `ArrowUp` / `ArrowDown` / `ArrowRight` / `ArrowLeft` / `Enter` / `Esc`.
+   - **Keyboard Navigation & Diagonal Submenu Grace**: `ArrowUp` / `ArrowDown` / `ArrowRight` / `ArrowLeft` / `Enter` / `Esc`, plus hover grace delay for smooth diagonal pointer movement into submenus.
    - **`Shift` + Right-Click**: Bypass to native menu.
 
 > **Optional Custom Apps**: Add portable tools (e.g., reverse-engineering GUIs) to the **Open With ▸** submenu via `~/.gemini/config/context-menu-apps.json` (ignored with zero overhead if absent):
